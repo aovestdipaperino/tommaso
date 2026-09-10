@@ -25,7 +25,7 @@ pub fn draw(f: &mut Frame, app: &App, free: Option<u64>) {
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(34), Constraint::Min(30)])
+        .constraints([Constraint::Length(38), Constraint::Min(30)])
         .split(outer[1]);
     categories(f, app, body[0]);
     items(f, app, body[1]);
@@ -146,7 +146,7 @@ fn categories(f: &mut Frame, app: &App, area: Rect) {
             let ticked = if c.ticked() > 0 { "•" } else { " " };
             let line = Line::from(vec![
                 Span::styled(ticked, Style::default().fg(Color::Green)),
-                Span::raw(format!(" {:<21}", c.kind.title())),
+                Span::raw(format!(" {:<23}", c.kind.title())),
                 Span::styled(format!("{size:>9}"), Style::default().fg(Color::Cyan)),
             ]);
             let mut item = ListItem::new(line);
