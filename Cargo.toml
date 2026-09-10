@@ -1,0 +1,30 @@
+[package]
+name = "tommaso"
+version = "0.1.0"
+edition = "2021"
+authors = ["Enzo Lombardi <enzinol@gmail.com>"]
+description = "La scopa ficcanaso: a TUI that sweeps your home folder for reclaimable disk space"
+repository = "https://github.com/aovestdipaperino/tommaso"
+license = "MIT"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+jwalk = "0.8"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_lifetimes = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_precision_loss = "allow"
