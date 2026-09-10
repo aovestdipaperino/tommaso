@@ -1,6 +1,7 @@
 //! Sweeps: the categories of reclaimable space and how each is discovered.
 
 pub mod du;
+mod tree;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,11 +48,16 @@ pub struct Item {
     pub ticked: bool,
     /// Entries that could not be measured under this path.
     pub errors: u64,
+    pub children: Option<Vec<Item>>,
+    pub expanded: bool,
+    pub is_dir: bool,
 }
 
 impl Item {
     fn new(path: PathBuf, safety: Safety, note: impl Into<String>) -> Self {
-        let modified = fs::symlink_metadata(&path).and_then(|m| m.modified()).ok();
+        let meta = fs::symlink_metadata(&path).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        let is_dir = meta.is_some_and(|m| m.is_dir());
         let u = du::usage(&path);
         Self {
             path,
@@ -61,6 +67,9 @@ impl Item {
             safety,
             ticked: false,
             errors: u.errors,
+            children: None,
+            expanded: false,
+            is_dir,
         }
     }
 
@@ -191,7 +200,7 @@ impl Category {
     /// Sum of ticked item sizes.
     #[must_use]
     pub fn ticked(&self) -> u64 {
-        self.items.iter().filter(|i| i.ticked).map(Item::size).sum()
+        self.items.iter().map(Item::selected_bytes).sum()
     }
 }
 
@@ -241,6 +250,9 @@ pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
                     safety: Safety::Sudo,
                     ticked: false,
                     errors: 0,
+                    children: None,
+                    expanded: false,
+                    is_dir: false,
                 })
                 .collect(),
         };

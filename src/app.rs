@@ -55,6 +55,14 @@ pub struct App {
     pub pending_snapshot: Option<SnapshotAction>,
     scan_rx: Option<Receiver<ScanMsg>>,
     delete_rx: Option<Receiver<DeleteMsg>>,
+    expansion: Option<FolderLoad>,
+}
+
+#[derive(Debug)]
+struct FolderLoad {
+    kind: Kind,
+    path: PathBuf,
+    rx: Receiver<std::io::Result<Vec<scan::Item>>>,
 }
 
 impl App {
@@ -76,6 +84,7 @@ impl App {
             pending_snapshot: None,
             scan_rx: None,
             delete_rx: None,
+            expansion: None,
         };
         app.rescan();
         app
@@ -83,6 +92,7 @@ impl App {
 
     /// Discards results and starts a new scan on a worker thread.
     pub fn rescan(&mut self) {
+        self.expansion = None;
         self.categories.clear();
         self.cat_cursor = 0;
         self.item_cursor = 0;
@@ -95,6 +105,7 @@ impl App {
 
     /// Drains worker channels; call once per UI tick.
     pub fn poll(&mut self) {
+        self.poll_expansion();
         if let Some(rx) = &self.scan_rx {
             let mut done = false;
             while let Ok(msg) = rx.try_recv() {
@@ -126,7 +137,7 @@ impl App {
                     DeleteMsg::Removing(p) => self.status = format!("removing {}", p.display()),
                     DeleteMsg::Removed { path, bytes } => {
                         self.freed += bytes;
-                        self.drop_item(&path);
+                        self.drop_item(&path, bytes);
                     }
                     DeleteMsg::Failed { path, error } => {
                         self.status = format!("failed {}: {error}", path.display());
@@ -173,28 +184,94 @@ impl App {
         self.categories.get_mut(self.cat_cursor)
     }
 
-    fn drop_item(&mut self, path: &PathBuf) {
+    fn drop_item(&mut self, path: &std::path::Path, bytes: u64) {
         for c in &mut self.categories {
-            c.items.retain(|i| &i.path != path);
+            c.remove_path(path, bytes);
         }
         self.clamp();
     }
 
-    fn untick(&mut self, path: &PathBuf) {
+    fn untick(&mut self, path: &std::path::Path) {
         for c in &mut self.categories {
-            for i in &mut c.items {
-                if &i.path == path {
-                    i.ticked = false;
-                }
+            if let Some(item) = c.find_item_mut(path) {
+                item.set_ticked(false);
             }
         }
+    }
+
+    fn item_count(&self) -> usize {
+        self.current().map_or(0, |c| c.visible_items().len())
+    }
+
+    fn expand_folder(&mut self) {
+        if self.pane != Pane::Items {
+            return;
+        }
+        let Some(cat) = self.current() else { return };
+        let Some(&(item, _)) = cat.visible_items().get(self.item_cursor) else {
+            return;
+        };
+        if !item.is_dir || cat.kind == Kind::Snapshots {
+            return;
+        }
+        let path = item.path.clone();
+        if item.children.is_some() {
+            let item = self.current_mut().unwrap().find_item_mut(&path).unwrap();
+            item.expanded = !item.expanded;
+            self.clamp();
+            return;
+        }
+        if self.expansion.is_some() {
+            self.status = "folder contents are still loading…".into();
+            return;
+        }
+        let (kind, safety, note) = (cat.kind, item.safety, item.note.clone());
+        let (tx, rx) = mpsc::channel();
+        let worker_path = path.clone();
+        thread::spawn(move || {
+            let _ = tx.send(scan::Item::load_children(&worker_path, safety, &note));
+        });
+        self.status = format!("loading {}…", path.display());
+        self.expansion = Some(FolderLoad { kind, path, rx });
+    }
+
+    fn poll_expansion(&mut self) {
+        let Some(load) = &self.expansion else { return };
+        let result = match load.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(std::io::Error::other("folder worker disconnected"))
+            }
+        };
+        let load = self.expansion.take().unwrap();
+        match result {
+            Ok(mut children) => {
+                if let Some(cat) = self.categories.iter_mut().find(|c| c.kind == load.kind) {
+                    if let Some(item) = cat.find_item_mut(&load.path) {
+                        for child in &mut children {
+                            child.set_ticked(item.ticked);
+                        }
+                        let errors: u64 = children.iter().map(|child| child.errors).sum();
+                        self.status = format!(
+                            "{} entries ({errors} unreadable entries skipped)",
+                            children.len()
+                        );
+                        item.children = Some(children);
+                        item.expanded = true;
+                    }
+                }
+            }
+            Err(error) => self.status = format!("cannot expand {}: {error}", load.path.display()),
+        }
+        self.clamp();
     }
 
     fn clamp(&mut self) {
         if self.cat_cursor >= self.categories.len() {
             self.cat_cursor = self.categories.len().saturating_sub(1);
         }
-        let n = self.current().map_or(0, |c| c.items.len());
+        let n = self.item_count();
         if self.item_cursor >= n {
             self.item_cursor = n.saturating_sub(1);
         }
@@ -239,6 +316,7 @@ impl App {
             KeyCode::Home | KeyCode::Char('g') => self.jump(0),
             KeyCode::End | KeyCode::Char('G') => self.jump(usize::MAX),
             KeyCode::Char(' ') | KeyCode::Enter => self.toggle(),
+            KeyCode::Char('+') => self.expand_folder(),
             KeyCode::Char('a') => self.tick_safe(true),
             KeyCode::Char('n') => self.tick_safe(false),
             KeyCode::Char('d') => self.ask_delete(),
@@ -251,10 +329,7 @@ impl App {
     fn move_cursor(&mut self, delta: isize) {
         let (cur, len) = match self.pane {
             Pane::Categories => (self.cat_cursor, self.categories.len()),
-            Pane::Items => (
-                self.item_cursor,
-                self.current().map_or(0, |c| c.items.len()),
-            ),
+            Pane::Items => (self.item_cursor, self.item_count()),
         };
         if len == 0 {
             return;
@@ -281,11 +356,7 @@ impl App {
                 self.item_cursor = 0;
             }
             Pane::Items => {
-                self.item_cursor = to.min(
-                    self.current()
-                        .map_or(0, |c| c.items.len())
-                        .saturating_sub(1),
-                );
+                self.item_cursor = to.min(self.item_count().saturating_sub(1));
             }
         }
     }
@@ -294,9 +365,13 @@ impl App {
         match self.pane {
             Pane::Categories => self.pane = Pane::Items,
             Pane::Items => {
-                let idx = self.item_cursor;
-                if let Some(item) = self.current_mut().and_then(|c| c.items.get_mut(idx)) {
-                    item.ticked = !item.ticked;
+                let path = self.current().and_then(|c| {
+                    c.visible_items()
+                        .get(self.item_cursor)
+                        .map(|(item, _)| item.path.clone())
+                });
+                if let Some(path) = path {
+                    self.current_mut().unwrap().toggle_path(&path);
                 }
                 self.move_cursor(1);
             }
@@ -309,20 +384,23 @@ impl App {
         if let Some(c) = self.current_mut() {
             for i in &mut c.items {
                 if !on || i.safety == Safety::Safe {
-                    i.ticked = on;
+                    i.set_ticked(on);
                 }
             }
         }
     }
 
     fn ticked_targets(&self) -> Vec<(PathBuf, u64)> {
-        self.categories
+        let mut targets = Vec::new();
+        for item in self
+            .categories
             .iter()
             .filter(|c| c.kind != Kind::Snapshots)
-            .flat_map(|c| c.items.iter())
-            .filter(|i| i.ticked)
-            .map(|i| (i.path.clone(), i.size()))
-            .collect()
+            .flat_map(|c| &c.items)
+        {
+            item.targets(&mut targets);
+        }
+        targets
     }
 
     fn ask_delete(&mut self) {
@@ -358,6 +436,7 @@ impl App {
     }
 
     fn start_delete(&mut self) {
+        self.expansion = None;
         let targets = self.ticked_targets();
         let (tx, rx) = mpsc::channel();
         let dry = self.dry_run;
@@ -388,6 +467,9 @@ impl App {
                     safety: Safety::Sudo,
                     ticked: false,
                     errors: 0,
+                    children: None,
+                    expanded: false,
+                    is_dir: false,
                 })
                 .collect();
         }
@@ -412,6 +494,74 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(app.scan_rx.is_none(), "scan did not finish");
+    }
+
+    fn wait_expansion(app: &mut App) {
+        let start = Instant::now();
+        while app.expansion.is_some() && start.elapsed() < Duration::from_secs(10) {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.expansion.is_none(), "folder did not load");
+    }
+
+    #[test]
+    fn expand_select_child_and_delete_only_that_child() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("Code/p");
+        let target = project.join("target");
+        std::fs::create_dir_all(target.join("nested")).unwrap();
+        std::fs::write(project.join("Cargo.toml"), "").unwrap();
+        std::fs::write(target.join("nested/keep"), "keep").unwrap();
+        let victim = target.join("remove");
+        std::fs::write(&victim, vec![1; 8192]).unwrap();
+        let mut app = App::new(home.path().to_path_buf(), false);
+        wait_scan(&mut app);
+        let before = app.total_found();
+        app.on_key(key('+')); // No expansion from the categories pane.
+        assert!(app.expansion.is_none());
+        app.on_key(key(' '));
+        app.on_key(key('+'));
+        wait_expansion(&mut app);
+        assert_eq!(app.item_count(), 3);
+        assert_eq!(app.total_found(), before);
+        app.item_cursor = app
+            .current()
+            .unwrap()
+            .visible_items()
+            .iter()
+            .position(|(item, _)| item.path == victim)
+            .unwrap();
+        app.on_key(key(' '));
+        let targets = app.ticked_targets();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, victim);
+        assert_eq!(app.total_ticked(), targets[0].1);
+        app.item_cursor = 0;
+        app.on_key(key('+'));
+        assert_eq!(app.item_count(), 1);
+        assert_eq!(app.ticked_targets(), targets);
+        app.on_key(key('d'));
+        assert_eq!(
+            app.mode,
+            Mode::Confirm {
+                count: 1,
+                bytes: targets[0].1
+            }
+        );
+        app.on_key(key('y'));
+        let start = Instant::now();
+        while app.mode == Mode::Deleting && start.elapsed() < Duration::from_secs(5) {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.mode, Mode::Browsing);
+        assert!(!victim.exists());
+        assert!(target.join("nested/keep").exists());
+        assert_eq!(app.total_found(), before - targets[0].1);
+        assert_eq!(app.total_ticked(), 0);
+        app.on_key(key('+'));
+        assert_eq!(app.item_count(), 2);
     }
 
     #[test]

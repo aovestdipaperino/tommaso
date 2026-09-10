@@ -17,6 +17,7 @@ pub fn draw(f: &mut Frame, app: &App, free: Option<u64>) {
         .constraints([
             Constraint::Length(3),
             Constraint::Min(5),
+            Constraint::Length(4),
             Constraint::Length(2),
         ])
         .split(f.area());
@@ -29,7 +30,13 @@ pub fn draw(f: &mut Frame, app: &App, free: Option<u64>) {
         .split(outer[1]);
     categories(f, app, body[0]);
     items(f, app, body[1]);
-    footer(f, app, outer[2]);
+    let selected_path = app.current().and_then(|cat| {
+        cat.visible_items()
+            .get(app.item_cursor)
+            .map(|(item, _)| item.path.to_string_lossy().into_owned())
+    });
+    f.render_widget(path_panel(selected_path.as_deref()), outer[2]);
+    footer(f, app, outer[3]);
 
     match &app.mode {
         Mode::Confirm { count, bytes } => modal(
@@ -184,22 +191,39 @@ fn items(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(cat.kind.blurb()).dim(), parts[0]);
 
     let home = app.home.to_string_lossy().into_owned();
+    let visible_items = cat.visible_items();
     let visible = parts[1].height.saturating_sub(1) as usize;
     let start = app
         .item_cursor
         .saturating_sub(visible.saturating_sub(1))
-        .min(cat.items.len());
-    let rows = cat
-        .items
+        .min(visible_items.len());
+    let rows = visible_items
         .iter()
         .enumerate()
         .skip(start)
         .take(visible.max(1))
-        .map(|(i, it)| {
+        .map(|(i, (it, depth))| {
             let path = it.path.to_string_lossy();
-            let path = path
-                .strip_prefix(home.as_str())
-                .map_or_else(|| path.to_string(), |p| format!("~{p}"));
+            let path = if *depth == 0 {
+                path.strip_prefix(home.as_str())
+                    .map_or_else(|| path.to_string(), |p| format!("~{p}"))
+            } else {
+                it.path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let marker = if it.is_dir {
+                if it.expanded {
+                    "−"
+                } else {
+                    "+"
+                }
+            } else {
+                " "
+            };
+            let path = format!("{}{marker} {path}", "  ".repeat(*depth));
             let size = it.bytes.map_or_else(|| "?".to_owned(), units::bytes);
             let age = it.modified.map_or_else(String::new, units::age);
             let safety_style = match it.safety {
@@ -208,7 +232,13 @@ fn items(f: &mut Frame, app: &App, area: Rect) {
                 Safety::Sudo => Style::default().fg(Color::Red),
             };
             let mut row = Row::new(vec![
-                Cell::from(if it.ticked { "[x]" } else { "[ ]" }),
+                Cell::from(if it.ticked {
+                    "[x]"
+                } else if it.has_selection() {
+                    "[-]"
+                } else {
+                    "[ ]"
+                }),
                 Cell::from(size).style(Style::default().fg(Color::Cyan)),
                 Cell::from(age),
                 Cell::from(it.safety.label()).style(safety_style),
@@ -238,6 +268,12 @@ fn items(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(table, parts[1]);
 }
 
+fn path_panel(path: Option<&str>) -> Paragraph<'_> {
+    Paragraph::new(path.unwrap_or("No item selected"))
+        .wrap(Wrap { trim: false })
+        .block(Block::default().borders(Borders::ALL).title(" full path "))
+}
+
 fn footer(f: &mut Frame, app: &App, area: Rect) {
     let keys = Line::from(vec![
         key("j/k"),
@@ -246,6 +282,8 @@ fn footer(f: &mut Frame, app: &App, area: Rect) {
         " pane  ".into(),
         key("space"),
         " tick  ".into(),
+        key("+"),
+        " expand/collapse  ".into(),
         key("a/n"),
         " tick all safe / none  ".into(),
         key("d"),
@@ -305,4 +343,32 @@ fn modal(f: &mut Frame, title: &str, lines: Vec<Line>) {
                 .border_style(Style::default().fg(Color::Yellow)),
         );
     f.render_widget(p, rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{buffer::Buffer, widgets::Widget};
+
+    #[test]
+    fn full_path_wraps_without_abbreviation() {
+        let path = "/Users/enzo/Code/project/long-filename.txt";
+        let area = Rect::new(0, 0, 26, 4);
+        let mut buffer = Buffer::empty(area);
+        path_panel(Some(path)).render(area, &mut buffer);
+        let rendered: String = (1..3)
+            .flat_map(|y| (1..25).map(move |x| (x, y)))
+            .map(|pos| buffer[pos].symbol())
+            .collect();
+        assert_eq!(rendered.trim_end(), path);
+    }
+
+    #[test]
+    fn full_path_handles_no_selection() {
+        let area = Rect::new(0, 0, 26, 4);
+        let mut buffer = Buffer::empty(area);
+        path_panel(None).render(area, &mut buffer);
+        let rendered: String = (1..25).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert_eq!(rendered.trim_end(), "No item selected");
+    }
 }
