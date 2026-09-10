@@ -7,7 +7,7 @@ mod snapshots;
 mod ui;
 mod units;
 
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
 };
 use crossterm::ExecutableCommand;
 use ratatui::prelude::CrosstermBackend;
@@ -59,9 +59,15 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+const TITLE: &str = "🧹 Tommaso";
+
 fn enter() -> Result<Tui> {
     enable_raw_mode()?;
     io::stdout().execute(EnterAlternateScreen)?;
+    // Save the current window title on the terminal's title stack, then replace it.
+    io::stdout().write_all(b"\x1B[22;0t")?;
+    io::stdout().flush()?;
+    io::stdout().execute(SetTitle(TITLE))?;
     let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     Ok(terminal)
 }
@@ -69,6 +75,9 @@ fn enter() -> Result<Tui> {
 fn leave(terminal: &mut Tui) -> Result<()> {
     disable_raw_mode()?;
     io::stdout().execute(LeaveAlternateScreen)?;
+    // Restore the title saved on enter.
+    io::stdout().write_all(b"\x1B[23;0t")?;
+    io::stdout().flush()?;
     terminal.show_cursor()?;
     Ok(())
 }
