@@ -13,13 +13,25 @@ Derived from a survey of `~` on 2026-09-10 (disk 1.8 TB, 314 GB free):
 |---|---|---|
 | Rust build output | `target/` dirs with a sibling `Cargo.toml` under `~/Code` (depth ≤ 5), incl. `.tokensave/target`. 22 dirs, ~856 GB | Safe (rebuildable) |
 | Node modules | `node_modules/` under `~/Code` (depth ≤ 5) | Safe |
-| Package caches | Fixed list: `~/.cargo/registry/{cache,src}`, `~/.cargo/git/checkouts`, `~/.npm/{_cacache,_npx}`, `~/.cache/{uv,puppeteer,huggingface}`, `~/Library/Caches/{pip,go-build,Homebrew,ms-playwright}`, `~/.gradle/caches`, `~/.m2/repository`, `~/.nuget/packages`, `~/.platformio/{packages,.cache}` | Safe |
+| Web build output | `dist/`, `.next/`, `.nuxt/`, `.turbo/`, `.parcel-cache/`, `.angular/`, `.svelte-kit/`, `storybook-static/` next to a `package.json`; yarn/pnpm/bun/deno caches | Safe |
+| Java & JVM | `build/`, `.gradle/`, `out/` next to Gradle files, `target/` next to `pom.xml`; `~/.gradle/{caches,wrapper/dists,daemon}`, `~/.m2/repository`, ivy, sbt, coursier, JetBrains caches | Safe |
+| Python | `.venv/`, `venv/`, `.tox/`, `.nox/`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/` next to a Python project marker; uv, pip, poetry, pipx, pre-commit, conda caches (Safe); `~/.venvs`, pipx venvs, pyenv versions (Review) | Safe / Review |
+| .NET | `bin/`, `obj/` next to a `.csproj`/`.fsproj`/`.sln`; NuGet and dotnet caches | Safe |
+| Go | `~/go/pkg/mod`, go-build cache, `~/go/bin` | Safe |
+| Xcode & simulators | DerivedData, device support, simulator caches, SwiftPM cache, `.build/` next to `Package.swift` (Safe); Archives, simulator devices, device logs (Review) | Safe / Review |
+| Android | `~/.android/{cache,build-cache}`, Android Studio caches (Safe); AVDs, SDK system images, platforms, NDKs (Review) | Safe / Review |
+| Package caches | Cargo registry/git, npm, puppeteer, huggingface, Homebrew, playwright, platformio, rustup downloads | Safe |
 | App caches | Each child of `~/Library/Caches` ≥ 50 MB (kache 48 GB, browsers, …) | Safe (apps rebuild) |
 | ML models | Children of `~/.plank`, `~/.mex`, `~/models`, `~/.plank/kvcache*` ≥ 100 MB | Review |
 | Containers & VMs | Docker Desktop, Whisky, Draw Things, Filmora containers; `~/Library/Group Containers/*` ≥ 1 GB (WhatsApp) | Review |
 | Downloads | Installers (`.dmg`, `.pkg`, `.zip`, `.iso`) any age; anything else untouched > 90 days | Review |
 | Backup clutter | `~/*.bak*`, `~/*.backup`, `~/*.old`, `~/*.orig`, `~/.DS_Store` | Safe |
 | Time Machine snapshots | `tmutil listlocalsnapshots /` | Sudo |
+
+Language sweeps share one finder: a directory name plus marker files that must
+exist in its parent (`project_outputs`). Fixed home-relative paths that may or
+may not exist go through `fixed_paths`. Caches claimed by a language sweep are
+excluded from the App caches sweep so nothing is counted twice.
 
 Sizes are allocated blocks (`st_blocks * 512`), so APFS clones and sparse
 files are counted as they actually occupy the disk. Symlinks are not followed.

@@ -76,6 +76,13 @@ impl Item {
 pub enum Kind {
     RustTargets,
     NodeModules,
+    WebBundles,
+    Jvm,
+    Python,
+    DotNet,
+    Go,
+    Apple,
+    Android,
     PackageCaches,
     AppCaches,
     Models,
@@ -87,9 +94,16 @@ pub enum Kind {
 
 impl Kind {
     /// All sweeps, in display order.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 16] = [
         Kind::RustTargets,
         Kind::NodeModules,
+        Kind::WebBundles,
+        Kind::Jvm,
+        Kind::Python,
+        Kind::DotNet,
+        Kind::Go,
+        Kind::Apple,
+        Kind::Android,
         Kind::PackageCaches,
         Kind::AppCaches,
         Kind::Models,
@@ -105,6 +119,13 @@ impl Kind {
         match self {
             Self::RustTargets => "Rust build output",
             Self::NodeModules => "Node modules",
+            Self::WebBundles => "Web build output",
+            Self::Jvm => "Java & JVM",
+            Self::Python => "Python",
+            Self::DotNet => ".NET",
+            Self::Go => "Go",
+            Self::Apple => "Xcode & simulators",
+            Self::Android => "Android",
             Self::PackageCaches => "Package caches",
             Self::AppCaches => "App caches",
             Self::Models => "ML models",
@@ -123,7 +144,22 @@ impl Kind {
                 "target/ dirs next to a Cargo.toml. Rebuilt by the next cargo build."
             }
             Self::NodeModules => "node_modules/ dirs. Restored by npm install.",
-            Self::PackageCaches => "Downloaded package archives. Re-fetched on demand.",
+            Self::WebBundles => {
+                "dist/, .next/, .nuxt/, .turbo/ and bundler caches next to a package.json."
+            }
+            Self::Jvm => {
+                "build/ and target/ next to Gradle or Maven files, plus ~/.gradle and ~/.m2 caches."
+            }
+            Self::Python => {
+                "Virtualenvs, tool caches, pip/uv caches and pipx. Recreate with pip/uv."
+            }
+            Self::DotNet => "bin/ and obj/ next to a .csproj/.sln, plus the NuGet package cache.",
+            Self::Go => "Go module cache and build cache. go build re-downloads what it needs.",
+            Self::Apple => "DerivedData, Archives, device support and simulator caches.",
+            Self::Android => "Gradle/AVD/SDK caches under ~/.android and Android Studio.",
+            Self::PackageCaches => {
+                "Cargo, npm, Homebrew and browser-automation caches. Re-fetched on demand."
+            }
             Self::AppCaches => "~/Library/Caches entries over 50 MiB. Apps rebuild them.",
             Self::Models => "Local model weights and KV caches. Re-download takes time.",
             Self::Containers => {
@@ -181,6 +217,13 @@ pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
         let items = match kind {
             Kind::RustTargets => rust_targets(home),
             Kind::NodeModules => node_modules(home),
+            Kind::WebBundles => web_bundles(home),
+            Kind::Jvm => jvm(home),
+            Kind::Python => python(home),
+            Kind::DotNet => dotnet(home),
+            Kind::Go => go(home),
+            Kind::Apple => apple(home),
+            Kind::Android => android(home),
             Kind::PackageCaches => package_caches(home),
             Kind::AppCaches => app_caches(home),
             Kind::Models => models(home),
@@ -274,31 +317,302 @@ fn node_modules(home: &Path) -> Vec<Item> {
         .collect()
 }
 
-fn package_caches(home: &Path) -> Vec<Item> {
-    const PATHS: [(&str, &str); 16] = [
-        (".cargo/registry/cache", "crate .crate archives"),
-        (".cargo/registry/src", "unpacked crate sources"),
-        (".cargo/git/checkouts", "git dependency checkouts"),
-        (".npm/_cacache", "npm content cache"),
-        (".npm/_npx", "npx package cache"),
-        (".cache/uv", "uv wheel cache"),
-        (".cache/puppeteer", "puppeteer browsers"),
-        (".cache/huggingface", "HF hub cache"),
-        ("Library/Caches/pip", "pip cache"),
-        ("Library/Caches/go-build", "go build cache"),
-        ("Library/Caches/Homebrew", "brew downloads (brew cleanup)"),
-        ("Library/Caches/ms-playwright", "playwright browsers"),
-        (".gradle/caches", "gradle caches"),
-        (".m2/repository", "maven repository"),
-        (".nuget/packages", "nuget packages"),
-        (".platformio/packages", "platformio toolchains"),
-    ];
-    PATHS
+/// Build-output directories that sit next to a project marker file.
+///
+/// Each spec is `(dir name, marker files in the parent, note)`. A dir is kept
+/// when any marker exists beside it. Dirs named `node_modules` are never
+/// descended into.
+fn project_outputs(root: &Path, specs: &[(&str, &[&str], &str)]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (name, markers, note) in specs {
+        for p in find_dirs_named(root, name, 5, |p| {
+            p.parent()
+                .is_some_and(|parent| markers.iter().any(|m| parent.join(m).exists()))
+        }) {
+            items.push(Item::new(p, Safety::Safe, *note));
+        }
+    }
+    items
+}
+
+/// Fixed home-relative paths that exist, as items.
+fn fixed_paths(home: &Path, safety: Safety, paths: &[(&str, &str)]) -> Vec<Item> {
+    paths
         .iter()
         .map(|(rel, note)| (home.join(rel), *note))
         .filter(|(p, _)| p.exists())
-        .map(|(p, note)| Item::new(p, Safety::Safe, note))
+        .map(|(p, note)| Item::new(p, safety, note))
         .collect()
+}
+
+fn web_bundles(home: &Path) -> Vec<Item> {
+    const PKG: &[&str] = &["package.json"];
+    let mut items = project_outputs(
+        &home.join("Code"),
+        &[
+            ("dist", PKG, "bundler output"),
+            (".next", PKG, "Next.js build"),
+            (".nuxt", PKG, "Nuxt build"),
+            (".turbo", PKG, "turborepo cache"),
+            (".parcel-cache", PKG, "parcel cache"),
+            (".angular", PKG, "angular cache"),
+            (".svelte-kit", PKG, "SvelteKit build"),
+            ("storybook-static", PKG, "storybook build"),
+        ],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".yarn/berry/cache", "yarn cache"),
+            ("Library/Caches/Yarn", "yarn cache"),
+            ("Library/pnpm/store", "pnpm store"),
+            (".bun/install/cache", "bun cache"),
+            (".cache/deno", "deno cache"),
+        ],
+    ));
+    items
+}
+
+fn jvm(home: &Path) -> Vec<Item> {
+    const GRADLE: &[&str] = &[
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ];
+    const MAVEN: &[&str] = &["pom.xml"];
+    let mut items = project_outputs(
+        &home.join("Code"),
+        &[
+            ("build", GRADLE, "gradle build output"),
+            (".gradle", GRADLE, "project gradle cache"),
+            ("target", MAVEN, "maven build output"),
+            (
+                "out",
+                &["build.gradle", "build.gradle.kts", "pom.xml", ".idea"],
+                "IDE build output",
+            ),
+        ],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".gradle/caches", "gradle dependency cache"),
+            (".gradle/wrapper/dists", "downloaded gradle distributions"),
+            (".gradle/daemon", "gradle daemon logs"),
+            (".m2/repository", "maven local repository"),
+            (".ivy2/cache", "ivy cache"),
+            (".sbt", "sbt boot and cache"),
+            (".cache/coursier", "coursier cache"),
+            ("Library/Caches/JetBrains", "JetBrains IDE caches"),
+        ],
+    ));
+    items
+}
+
+fn python(home: &Path) -> Vec<Item> {
+    const PY: &[&str] = &[
+        "pyproject.toml",
+        "setup.py",
+        "requirements.txt",
+        "Pipfile",
+        "setup.cfg",
+    ];
+    let mut items = project_outputs(
+        &home.join("Code"),
+        &[
+            (
+                ".venv",
+                PY,
+                "virtualenv; recreate with uv venv or python -m venv",
+            ),
+            ("venv", PY, "virtualenv"),
+            (".tox", PY, "tox environments"),
+            (".mypy_cache", PY, "mypy cache"),
+            (".pytest_cache", PY, "pytest cache"),
+            (".ruff_cache", PY, "ruff cache"),
+            (".nox", PY, "nox environments"),
+        ],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".cache/uv", "uv wheel cache"),
+            ("Library/Caches/pip", "pip cache"),
+            (".cache/pip", "pip cache"),
+            (".cache/pypoetry", "poetry cache"),
+            ("Library/Caches/pypoetry", "poetry cache"),
+            (".local/pipx/.cache", "pipx cache"),
+            (".cache/pre-commit", "pre-commit hook envs"),
+            (".ipython", "ipython profiles and history"),
+            (".jupyter", "jupyter runtime"),
+            (".conda/pkgs", "conda package cache"),
+            ("miniconda3/pkgs", "conda package cache"),
+            ("anaconda3/pkgs", "conda package cache"),
+        ],
+    ));
+    // Whole venv collections are user-managed; show them but ask for review.
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[
+            (".venvs", "shared virtualenvs"),
+            (".local/pipx/venvs", "pipx-installed tools"),
+            (".pyenv/versions", "pyenv interpreters"),
+        ],
+    ));
+    items
+}
+
+fn dotnet(home: &Path) -> Vec<Item> {
+    let root = home.join("Code");
+    let mut items = Vec::new();
+    for name in ["bin", "obj"] {
+        for p in find_dirs_named(&root, name, 5, |p| {
+            p.parent().is_some_and(|parent| {
+                fs::read_dir(parent).is_ok_and(|rd| {
+                    rd.flatten().any(|e| {
+                        Path::new(&e.file_name()).extension().is_some_and(|x| {
+                            ["csproj", "fsproj", "sln"]
+                                .iter()
+                                .any(|m| x.eq_ignore_ascii_case(m))
+                        })
+                    })
+                })
+            })
+        }) {
+            items.push(Item::new(p, Safety::Safe, "dotnet build output"));
+        }
+    }
+    items.extend(fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".nuget/packages", "nuget package cache"),
+            (".local/share/NuGet", "nuget http cache"),
+            (".dotnet/toolResolverCache", "dotnet tool resolver cache"),
+            (".dotnet/TelemetryStorageService", "dotnet telemetry"),
+            (".templateengine", "dotnet new templates cache"),
+        ],
+    ));
+    items
+}
+
+fn go(home: &Path) -> Vec<Item> {
+    fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            ("go/pkg/mod", "go module cache (go clean -modcache)"),
+            (
+                "Library/Caches/go-build",
+                "go build cache (go clean -cache)",
+            ),
+            ("go/bin", "go-installed binaries"),
+        ],
+    )
+}
+
+fn apple(home: &Path) -> Vec<Item> {
+    let mut items = fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            ("Library/Developer/Xcode/DerivedData", "Xcode DerivedData"),
+            (
+                "Library/Developer/Xcode/iOS DeviceSupport",
+                "iOS device symbols",
+            ),
+            (
+                "Library/Developer/Xcode/watchOS DeviceSupport",
+                "watchOS device symbols",
+            ),
+            (
+                "Library/Developer/Xcode/tvOS DeviceSupport",
+                "tvOS device symbols",
+            ),
+            ("Library/Developer/CoreSimulator/Caches", "simulator caches"),
+            ("Library/Caches/com.apple.dt.Xcode", "Xcode caches"),
+            ("Library/Caches/org.swift.swiftpm", "SwiftPM cache"),
+            (
+                "Library/Developer/Xcode/UserData/IB Support",
+                "Interface Builder support",
+            ),
+        ],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[
+            (
+                "Library/Developer/Xcode/Archives",
+                "app archives (dSYMs for crash logs)",
+            ),
+            (
+                "Library/Developer/CoreSimulator/Devices",
+                "simulator devices (xcrun simctl delete unavailable)",
+            ),
+            ("Library/Developer/Xcode/iOS Device Logs", "device logs"),
+        ],
+    ));
+    items.extend(project_outputs(
+        &home.join("Code"),
+        &[(".build", &["Package.swift"], "swift build output")],
+    ));
+    items
+}
+
+fn android(home: &Path) -> Vec<Item> {
+    let mut items = fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".android/cache", "android sdk cache"),
+            (".android/build-cache", "android build cache"),
+            (
+                "Library/Caches/Google/AndroidStudio",
+                "Android Studio caches",
+            ),
+        ],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[
+            (".android/avd", "emulator images"),
+            (
+                "Library/Android/sdk/system-images",
+                "emulator system images",
+            ),
+            ("Library/Android/sdk/platforms", "installed SDK platforms"),
+            ("Library/Android/sdk/ndk", "installed NDKs"),
+        ],
+    ));
+    items
+}
+
+fn package_caches(home: &Path) -> Vec<Item> {
+    fixed_paths(
+        home,
+        Safety::Safe,
+        &[
+            (".cargo/registry/cache", "crate .crate archives"),
+            (".cargo/registry/src", "unpacked crate sources"),
+            (".cargo/git/checkouts", "git dependency checkouts"),
+            (".npm/_cacache", "npm content cache"),
+            (".npm/_npx", "npx package cache"),
+            (".cache/puppeteer", "puppeteer browsers"),
+            (".cache/huggingface", "HF hub cache"),
+            ("Library/Caches/Homebrew", "brew downloads (brew cleanup)"),
+            ("Library/Caches/ms-playwright", "playwright browsers"),
+            (".platformio/packages", "platformio toolchains"),
+            (".platformio/.cache", "platformio cache"),
+            (".rustup/downloads", "rustup downloads"),
+        ],
+    )
 }
 
 /// Children of `dir` whose allocated size is at least `min`.
@@ -320,7 +634,17 @@ fn app_caches(home: &Path) -> Vec<Item> {
         "app cache",
     );
     // Package caches already listed above; avoid double counting.
-    let dup = ["pip", "go-build", "Homebrew", "ms-playwright"];
+    let dup = [
+        "pip",
+        "go-build",
+        "Homebrew",
+        "ms-playwright",
+        "JetBrains",
+        "Yarn",
+        "pypoetry",
+        "com.apple.dt.Xcode",
+        "org.swift.swiftpm",
+    ];
     items.retain(|i| {
         !i.path
             .file_name()
@@ -455,6 +779,24 @@ mod tests {
             found,
             vec![code.join("a/target"), code.join("c/.tokensave/target")]
         );
+    }
+
+    #[test]
+    fn language_outputs_need_a_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        fs::create_dir_all(code.join("j/build")).unwrap();
+        fs::write(code.join("j/build.gradle.kts"), "").unwrap();
+        fs::create_dir_all(code.join("py/.venv")).unwrap();
+        fs::write(code.join("py/pyproject.toml"), "").unwrap();
+        fs::create_dir_all(code.join("cs/bin")).unwrap();
+        fs::write(code.join("cs/App.csproj"), "").unwrap();
+        fs::create_dir_all(code.join("plain/build")).unwrap();
+        fs::create_dir_all(code.join("plain/bin")).unwrap();
+        let paths = |items: Vec<Item>| items.into_iter().map(|i| i.path).collect::<Vec<_>>();
+        assert_eq!(paths(jvm(home.path())), vec![code.join("j/build")]);
+        assert_eq!(paths(python(home.path())), vec![code.join("py/.venv")]);
+        assert_eq!(paths(dotnet(home.path())), vec![code.join("cs/bin")]);
     }
 
     #[test]
