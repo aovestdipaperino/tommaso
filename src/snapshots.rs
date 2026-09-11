@@ -29,6 +29,17 @@ pub fn list() -> io::Result<Vec<String>> {
     let out = Command::new("tmutil")
         .args(["listlocalsnapshots", "/"])
         .output()?;
+    parse_result(&out)
+}
+
+fn parse_result(out: &std::process::Output) -> io::Result<Vec<String>> {
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "tmutil list failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
     Ok(parse(&String::from_utf8_lossy(&out.stdout)))
 }
 
@@ -77,6 +88,20 @@ pub fn thin(bytes: u64, dry_run: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonzero_exit_is_not_an_empty_list() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(256),
+            stdout: Vec::new(),
+            stderr: b"permission denied".to_vec(),
+        };
+        assert!(parse_result(&output)
+            .unwrap_err()
+            .to_string()
+            .contains("permission denied"));
+    }
 
     #[test]
     fn parses_tmutil_output() {

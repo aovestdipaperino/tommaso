@@ -2,6 +2,7 @@
 
 mod actions;
 mod app;
+mod fs_safe;
 mod scan;
 mod snapshots;
 mod ui;
@@ -45,14 +46,24 @@ fn main() -> Result<()> {
         .context("cannot determine the home directory")?;
     let mut app = App::new(home, cli.dry_run);
 
+    let _guard = TerminalGuard;
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = restore_terminal();
+        previous_hook(info);
+    }));
     let mut terminal = enter()?;
     let result = run(&mut terminal, &mut app);
     leave(&mut terminal)?;
     result?;
     if app.freed > 0 {
         println!(
-            "tommaso {} {}",
-            if app.dry_run { "would free" } else { "freed" },
+            "tommaso {} ~{} allocated (actual free-space change may differ)",
+            if app.dry_run {
+                "would remove"
+            } else {
+                "removed"
+            },
             units::bytes(app.freed)
         );
     }
@@ -61,24 +72,63 @@ fn main() -> Result<()> {
 
 const TITLE: &str = "🧹 Tommaso";
 
-fn enter() -> Result<Tui> {
-    enable_raw_mode()?;
-    io::stdout().execute(EnterAlternateScreen)?;
-    // Save the current window title on the terminal's title stack, then replace it.
-    io::stdout().write_all(b"\x1B[22;0t")?;
-    io::stdout().flush()?;
-    io::stdout().execute(SetTitle(TITLE))?;
-    let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    Ok(terminal)
+static RAW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ALT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SAVED_TITLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Debug)]
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = restore_terminal();
+    }
 }
 
-fn leave(terminal: &mut Tui) -> Result<()> {
-    disable_raw_mode()?;
-    io::stdout().execute(LeaveAlternateScreen)?;
-    // Restore the title saved on enter.
-    io::stdout().write_all(b"\x1B[23;0t")?;
-    io::stdout().flush()?;
-    terminal.show_cursor()?;
+fn restore_terminal() -> io::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut error = None;
+    let mut record = |result: io::Result<()>| {
+        if let Err(e) = result {
+            if error.is_none() {
+                error = Some(e);
+            }
+        }
+    };
+    if RAW.swap(false, SeqCst) {
+        record(disable_raw_mode());
+    }
+    if ALT.swap(false, SeqCst) {
+        record(io::stdout().execute(LeaveAlternateScreen).map(|_| ()));
+        record(io::stdout().execute(crossterm::cursor::Show).map(|_| ()));
+    }
+    if SAVED_TITLE.swap(false, SeqCst) {
+        record(io::stdout().write_all(b"\x1B[23;0t"));
+        record(io::stdout().flush());
+    }
+    error.map_or(Ok(()), Err)
+}
+
+fn enter() -> Result<Tui> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let result = (|| -> Result<Tui> {
+        enable_raw_mode()?;
+        RAW.store(true, SeqCst);
+        ALT.store(true, SeqCst);
+        io::stdout().execute(EnterAlternateScreen)?;
+        io::stdout().write_all(b"\x1B[22;0t")?;
+        SAVED_TITLE.store(true, SeqCst);
+        io::stdout().flush()?;
+        io::stdout().execute(SetTitle(TITLE))?;
+        Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
+    })();
+    if result.is_err() {
+        let _ = restore_terminal();
+    }
+    result
+}
+
+fn leave(_terminal: &mut Tui) -> Result<()> {
+    restore_terminal()?;
     Ok(())
 }
 

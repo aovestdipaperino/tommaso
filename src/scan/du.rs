@@ -32,13 +32,18 @@ pub fn usage(path: impl AsRef<Path>) -> Usage {
         };
     }
     let mut total = Usage::default();
+    let mut seen = std::collections::HashSet::new();
     for entry in jwalk::WalkDir::new(path)
         .skip_hidden(false)
         .follow_links(false)
     {
         match entry {
             Ok(e) => match e.metadata() {
-                Ok(m) => total.bytes += m.blocks() * 512,
+                Ok(m) => {
+                    if seen.insert((m.dev(), m.ino())) {
+                        total.bytes += m.blocks() * 512;
+                    }
+                }
                 Err(_) => total.errors += 1,
             },
             Err(_) => total.errors += 1,
@@ -50,6 +55,19 @@ pub fn usage(path: impl AsRef<Path>) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_hardlinked_data_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, vec![1; 8192]).unwrap();
+        std::fs::hard_link(&file, dir.path().join("b")).unwrap();
+        let directory_bytes = std::fs::metadata(dir.path()).unwrap().blocks() * 512;
+        assert_eq!(
+            usage(dir.path()).bytes,
+            usage(&file).bytes + directory_bytes
+        );
+    }
 
     #[test]
     fn counts_nested_files() {

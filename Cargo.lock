@@ -793,6 +793,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "jwalk",
+ "libc",
  "ratatui",
  "tempfile",
 ]

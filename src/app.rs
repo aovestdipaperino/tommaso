@@ -1,5 +1,6 @@
 //! Application state and key handling.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -45,6 +46,7 @@ pub struct App {
     pub categories: Vec<Category>,
     pub cat_cursor: usize,
     pub item_cursor: usize,
+    pub path_scroll: u16,
     pub pane: Pane,
     pub mode: Mode,
     pub status: String,
@@ -56,6 +58,8 @@ pub struct App {
     scan_rx: Option<Receiver<ScanMsg>>,
     delete_rx: Option<Receiver<DeleteMsg>>,
     expansion: Option<FolderLoad>,
+    scan_error: Option<String>,
+    delete_errors: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -75,6 +79,7 @@ impl App {
             categories: Vec::new(),
             cat_cursor: 0,
             item_cursor: 0,
+            path_scroll: 0,
             pane: Pane::Categories,
             mode: Mode::Browsing,
             status: String::new(),
@@ -85,6 +90,8 @@ impl App {
             scan_rx: None,
             delete_rx: None,
             expansion: None,
+            scan_error: None,
+            delete_errors: Vec::new(),
         };
         app.rescan();
         app
@@ -92,6 +99,8 @@ impl App {
 
     /// Discards results and starts a new scan on a worker thread.
     pub fn rescan(&mut self) {
+        self.scan_error = None;
+        self.scanning = None;
         self.expansion = None;
         self.categories.clear();
         self.cat_cursor = 0;
@@ -112,6 +121,7 @@ impl App {
                 match msg {
                     ScanMsg::Started(k) => self.scanning = Some(k),
                     ScanMsg::Done(c) => self.categories.push(c),
+                    ScanMsg::Error(error) => self.scan_error = Some(error),
                     ScanMsg::Finished => done = true,
                 }
             }
@@ -120,10 +130,13 @@ impl App {
                 self.scanning = None;
                 let errors: u64 = self.categories.iter().map(|c| c.errors).sum();
                 self.status = format!(
-                    "found {} reclaimable in {} categories ({errors} unreadable entries skipped)",
+                    "found ~{} in {} categories ({errors} scan errors)",
                     crate::units::bytes(self.total_found()),
                     self.categories.len()
                 );
+                if let Some(error) = &self.scan_error {
+                    let _ = write!(self.status, "; {error}");
+                }
             }
         }
         if let Some(rx) = &self.delete_rx {
@@ -141,6 +154,7 @@ impl App {
                     }
                     DeleteMsg::Failed { path, error } => {
                         self.status = format!("failed {}: {error}", path.display());
+                        self.delete_errors.push(self.status.clone());
                         self.untick(&path);
                     }
                     DeleteMsg::Finished => done = true,
@@ -150,7 +164,7 @@ impl App {
                 self.delete_rx = None;
                 self.mode = Mode::Browsing;
                 self.status = format!(
-                    "{}freed {} this session",
+                    "{}removed ~{} allocated this session",
                     if self.dry_run {
                         "[dry-run] would have "
                     } else {
@@ -158,6 +172,13 @@ impl App {
                     },
                     crate::units::bytes(self.freed)
                 );
+                if let Some(error) = self.delete_errors.last() {
+                    let _ = write!(
+                        self.status,
+                        "; {} failure(s): {error}",
+                        self.delete_errors.len()
+                    );
+                }
             }
         }
     }
@@ -251,6 +272,7 @@ impl App {
                     if let Some(item) = cat.find_item_mut(&load.path) {
                         for child in &mut children {
                             child.set_ticked(item.ticked);
+                            child.writable_cache = item.writable_cache;
                         }
                         let errors: u64 = children.iter().map(|child| child.errors).sum();
                         self.status = format!(
@@ -301,7 +323,12 @@ impl App {
     }
 
     fn on_browse_key(&mut self, key: KeyEvent) {
+        if !matches!(key.code, KeyCode::Char('[' | ']')) {
+            self.path_scroll = 0;
+        }
         match key.code {
+            KeyCode::Char('[') => self.path_scroll = self.path_scroll.saturating_sub(1),
+            KeyCode::Char(']') => self.path_scroll = self.path_scroll.saturating_add(1),
             KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
             KeyCode::Tab | KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l') => {
                 self.pane = match self.pane {
@@ -436,8 +463,24 @@ impl App {
     }
 
     fn start_delete(&mut self) {
+        self.delete_errors.clear();
         self.expansion = None;
-        let targets = self.ticked_targets();
+        let targets = self
+            .ticked_targets()
+            .into_iter()
+            .map(|(path, bytes)| {
+                let item = self
+                    .categories
+                    .iter_mut()
+                    .find_map(|c| c.find_item_mut(&path));
+                actions::Target {
+                    path: path.clone(),
+                    bytes,
+                    identity: item.as_ref().and_then(|i| i.identity.clone()),
+                    writable_cache: item.is_some_and(|i| i.writable_cache),
+                }
+            })
+            .collect();
         let (tx, rx) = mpsc::channel();
         let dry = self.dry_run;
         thread::spawn(move || actions::delete_all(targets, dry, &tx));
@@ -451,13 +494,19 @@ impl App {
             Ok(()) => "tmutil finished; rescanning".into(),
             Err(e) => format!("tmutil: {e}"),
         };
+        let snapshots = match crate::snapshots::list() {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                let _ = write!(self.status, "; cannot refresh snapshots: {error}");
+                return;
+            }
+        };
         if let Some(c) = self
             .categories
             .iter_mut()
             .find(|c| c.kind == Kind::Snapshots)
         {
-            c.items = crate::snapshots::list()
-                .unwrap_or_default()
+            c.items = snapshots
                 .into_iter()
                 .map(|s| scan::Item {
                     path: PathBuf::from(s),
@@ -470,6 +519,8 @@ impl App {
                     children: None,
                     expanded: false,
                     is_dir: false,
+                    identity: None,
+                    writable_cache: false,
                 })
                 .collect();
         }
@@ -503,6 +554,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(app.expansion.is_none(), "folder did not load");
+    }
+
+    #[test]
+    fn completion_preserves_delete_and_scan_errors() {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = App::new(home.path().to_path_buf(), false);
+        wait_scan(&mut app);
+        let (tx, rx) = mpsc::channel();
+        app.scan_rx = Some(rx);
+        tx.send(ScanMsg::Error("snapshot listing failed".into()))
+            .unwrap();
+        tx.send(ScanMsg::Finished).unwrap();
+        app.poll();
+        assert!(app.status.contains("snapshot listing failed"));
+        let (tx, rx) = mpsc::channel();
+        app.delete_rx = Some(rx);
+        app.mode = Mode::Deleting;
+        tx.send(DeleteMsg::Failed {
+            path: home.path().join("missing"),
+            error: "permission denied".into(),
+        })
+        .unwrap();
+        tx.send(DeleteMsg::Finished).unwrap();
+        app.poll();
+        assert_eq!(app.mode, Mode::Browsing);
+        assert!(app.status.contains("1 failure(s)"));
+        assert!(app.status.contains("permission denied"));
     }
 
     #[test]

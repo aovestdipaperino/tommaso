@@ -35,6 +35,8 @@ impl Safety {
 
 /// One deletable thing found by a sweep.
 #[derive(Debug, Clone)]
+// Independent UI flags and deletion policy, not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Item {
     /// Filesystem path, or a snapshot date for Time Machine items.
     pub path: PathBuf,
@@ -51,13 +53,18 @@ pub struct Item {
     pub children: Option<Vec<Item>>,
     pub expanded: bool,
     pub is_dir: bool,
+    pub identity: Option<crate::fs_safe::Identity>,
+    pub writable_cache: bool,
 }
 
 impl Item {
     fn new(path: PathBuf, safety: Safety, note: impl Into<String>) -> Self {
         let meta = fs::symlink_metadata(&path).ok();
         let modified = meta.as_ref().and_then(|m| m.modified().ok());
-        let is_dir = meta.is_some_and(|m| m.is_dir());
+        let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let identity = meta
+            .as_ref()
+            .and_then(|m| crate::fs_safe::Identity::capture(&path, m).ok());
         let u = du::usage(&path);
         Self {
             path,
@@ -70,6 +77,8 @@ impl Item {
             children: None,
             expanded: false,
             is_dir,
+            identity,
+            writable_cache: false,
         }
     }
 
@@ -209,17 +218,55 @@ impl Category {
 pub enum ScanMsg {
     Started(Kind),
     Done(Category),
+    Error(String),
     Finished,
 }
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+thread_local! {
+    static DISCOVERY_ERRORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn observed<T>(result: std::io::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                DISCOVERY_ERRORS.with(|n| n.set(n.get() + 1));
+            }
+            None
+        }
+    }
+}
+
+/// Check home-relative components without following symlinks. The supplied
+/// home itself may use a system alias such as macOS /var.
+fn unlinked(home: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(home) else {
+        return false;
+    };
+    let mut current = home.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        let Some(meta) = observed(fs::symlink_metadata(&current)) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Runs every sweep under `home`, sending results as each completes.
 ///
 /// Sends stop silently if the receiver is gone.
 pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
+    let mut claimed: Vec<PathBuf> = Vec::new();
     for kind in Kind::ALL {
+        DISCOVERY_ERRORS.with(|n| n.set(0));
         if tx.send(ScanMsg::Started(kind)).is_err() {
             return;
         }
@@ -240,7 +287,11 @@ pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
             Kind::Downloads => downloads(home),
             Kind::Clutter => clutter(home),
             Kind::Snapshots => snapshots::list()
-                .unwrap_or_default()
+                .unwrap_or_else(|error| {
+                    DISCOVERY_ERRORS.with(|n| n.set(n.get() + 1));
+                    let _ = tx.send(ScanMsg::Error(error.to_string()));
+                    Vec::new()
+                })
                 .into_iter()
                 .map(|s| Item {
                     path: PathBuf::from(s),
@@ -253,12 +304,30 @@ pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
                     children: None,
                     expanded: false,
                     is_dir: false,
+                    identity: None,
+                    writable_cache: false,
                 })
                 .collect(),
         };
         let mut items = items;
+        if kind != Kind::Snapshots {
+            items.retain(|i| unlinked(home, &i.path));
+            items.sort_by_key(|i| i.path.components().count());
+            items.retain(|i| {
+                if claimed
+                    .iter()
+                    .any(|p| i.path.starts_with(p) || p.starts_with(&i.path))
+                {
+                    false
+                } else {
+                    claimed.push(i.path.clone());
+                    true
+                }
+            });
+        }
         items.sort_by_key(|i| std::cmp::Reverse(i.size()));
-        let errors = items.iter().map(|i| i.errors).sum();
+        let errors = items.iter().map(|i| i.errors).sum::<u64>()
+            + DISCOVERY_ERRORS.with(std::cell::Cell::get);
         if tx
             .send(ScanMsg::Done(Category {
                 kind,
@@ -283,11 +352,18 @@ fn find_dirs_named(
     keep: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let mut found = Vec::new();
+    if !observed(fs::symlink_metadata(root)).is_some_and(|m| m.is_dir()) {
+        return found;
+    }
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, level)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for entry in rd.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
+        let Some(rd) = observed(fs::read_dir(&dir)) else {
+            continue;
+        };
+        for entry in rd.filter_map(observed) {
+            let Some(ft) = observed(entry.file_type()) else {
+                continue;
+            };
             if !ft.is_dir() {
                 continue;
             }
@@ -296,7 +372,7 @@ fn find_dirs_named(
                 if keep(&p) {
                     found.push(p);
                 }
-            } else if level < depth {
+            } else if level < depth && entry.file_name() != "node_modules" {
                 stack.push((p, level + 1));
             }
         }
@@ -352,7 +428,7 @@ fn fixed_paths(home: &Path, safety: Safety, paths: &[(&str, &str)]) -> Vec<Item>
     paths
         .iter()
         .map(|(rel, note)| (home.join(rel), *note))
-        .filter(|(p, _)| p.exists())
+        .filter(|(p, _)| unlinked(home, p))
         .map(|(p, note)| Item::new(p, safety, note))
         .collect()
 }
@@ -414,11 +490,17 @@ fn jvm(home: &Path) -> Vec<Item> {
             (".gradle/caches", "gradle dependency cache"),
             (".gradle/wrapper/dists", "downloaded gradle distributions"),
             (".gradle/daemon", "gradle daemon logs"),
-            (".m2/repository", "maven local repository"),
             (".ivy2/cache", "ivy cache"),
-            (".sbt", "sbt boot and cache"),
             (".cache/coursier", "coursier cache"),
             ("Library/Caches/JetBrains", "JetBrains IDE caches"),
+        ],
+    ));
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[
+            (".m2/repository", "may contain unpublished local artifacts"),
+            (".sbt", "global settings, plugins and caches"),
         ],
     ));
     items
@@ -459,8 +541,6 @@ fn python(home: &Path) -> Vec<Item> {
             ("Library/Caches/pypoetry", "poetry cache"),
             (".local/pipx/.cache", "pipx cache"),
             (".cache/pre-commit", "pre-commit hook envs"),
-            (".ipython", "ipython profiles and history"),
-            (".jupyter", "jupyter runtime"),
             (".conda/pkgs", "conda package cache"),
             ("miniconda3/pkgs", "conda package cache"),
             ("anaconda3/pkgs", "conda package cache"),
@@ -471,6 +551,8 @@ fn python(home: &Path) -> Vec<Item> {
         home,
         Safety::Review,
         &[
+            (".ipython", "user profiles, startup scripts and history"),
+            (".jupyter", "user configuration"),
             (".venvs", "shared virtualenvs"),
             (".local/pipx/venvs", "pipx-installed tools"),
             (".pyenv/versions", "pyenv interpreters"),
@@ -514,18 +596,26 @@ fn dotnet(home: &Path) -> Vec<Item> {
 }
 
 fn go(home: &Path) -> Vec<Item> {
-    fixed_paths(
+    let mut items = fixed_paths(
         home,
         Safety::Safe,
         &[
-            ("go/pkg/mod", "go module cache (go clean -modcache)"),
             (
-                "Library/Caches/go-build",
-                "go build cache (go clean -cache)",
+                "go/pkg/mod",
+                "Go module cache; read-only cache directories made writable",
             ),
-            ("go/bin", "go-installed binaries"),
+            ("Library/Caches/go-build", "go build cache"),
         ],
-    )
+    );
+    for item in &mut items {
+        item.writable_cache = item.path == home.join("go/pkg/mod");
+    }
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[("go/bin", "installed Go tools; reinstall individually")],
+    ));
+    items
 }
 
 fn apple(home: &Path) -> Vec<Item> {
@@ -629,10 +719,13 @@ fn package_caches(home: &Path) -> Vec<Item> {
 
 /// Children of `dir` whose allocated size is at least `min`.
 fn big_children(dir: &Path, min: u64, safety: Safety, note: &str) -> Vec<Item> {
-    let Ok(rd) = fs::read_dir(dir) else {
+    if !observed(fs::symlink_metadata(dir)).is_some_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let Some(rd) = observed(fs::read_dir(dir)) else {
         return Vec::new();
     };
-    rd.flatten()
+    rd.filter_map(observed)
         .map(|e| Item::new(e.path(), safety, note))
         .filter(|i| i.size() >= min)
         .collect()
@@ -729,19 +822,26 @@ pub fn is_stale(modified: SystemTime, now: SystemTime) -> bool {
 
 fn downloads(home: &Path) -> Vec<Item> {
     let dir = home.join("Downloads");
-    let Ok(rd) = fs::read_dir(&dir) else {
+    if !unlinked(home, &dir) {
+        return Vec::new();
+    }
+    let Some(rd) = observed(fs::read_dir(&dir)) else {
         return Vec::new();
     };
     let now = SystemTime::now();
-    rd.flatten()
+    rd.filter_map(observed)
         .filter(|e| e.file_name() != ".DS_Store")
         .filter_map(|e| {
             let p = e.path();
-            let modified = e.metadata().and_then(|m| m.modified()).ok()?;
+            let modified = observed(e.metadata().and_then(|m| m.modified()))?;
             if is_installer(&p) {
                 Some(Item::new(p, Safety::Review, "installer"))
             } else if is_stale(modified, now) {
-                Some(Item::new(p, Safety::Review, "untouched > 90 days"))
+                Some(Item::new(
+                    p,
+                    Safety::Review,
+                    "entry mtime > 90 days; contents may be newer",
+                ))
             } else {
                 None
             }
@@ -752,11 +852,11 @@ fn downloads(home: &Path) -> Vec<Item> {
 // `n` is already lower-cased, so the case-sensitivity lint does not apply.
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn clutter(home: &Path) -> Vec<Item> {
-    let Ok(rd) = fs::read_dir(home) else {
+    let Some(rd) = observed(fs::read_dir(home)) else {
         return Vec::new();
     };
-    rd.flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+    rd.filter_map(observed)
+        .filter(|e| observed(e.file_type()).is_some_and(|t| t.is_file()))
         .filter(|e| {
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
             n == ".ds_store"
@@ -765,13 +865,84 @@ fn clutter(home: &Path) -> Vec<Item> {
                 || n.ends_with(".old")
                 || n.ends_with(".orig")
         })
-        .map(|e| Item::new(e.path(), Safety::Safe, "stray backup"))
+        .map(|e| {
+            let safety = if e.file_name() == ".DS_Store" {
+                Safety::Safe
+            } else {
+                Safety::Review
+            };
+            Item::new(e.path(), safety, "backup; verify another copy exists")
+        })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_data_requires_review() {
+        let home = tempfile::tempdir().unwrap();
+        for rel in [".sbt", ".m2/repository", ".jupyter", ".ipython", "go/bin"] {
+            fs::create_dir_all(home.path().join(rel)).unwrap();
+        }
+        let items = jvm(home.path())
+            .into_iter()
+            .chain(python(home.path()))
+            .chain(go(home.path()));
+        assert!(items.into_iter().all(|item| item.safety == Safety::Review));
+        fs::write(home.path().join("only-copy.bak"), "data").unwrap();
+        assert_eq!(clutter(home.path())[0].safety, Safety::Review);
+    }
+
+    #[test]
+    fn excludes_symlinked_roots_and_nested_node_outputs() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(outside.path().join("target")).unwrap();
+        fs::write(outside.path().join("Cargo.toml"), "").unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.path().join("Code")).unwrap();
+        assert!(rust_targets(home.path()).is_empty());
+        fs::remove_file(home.path().join("Code")).unwrap();
+        let pkg = home.path().join("Code/app/node_modules/pkg");
+        fs::create_dir_all(pkg.join("dist")).unwrap();
+        fs::write(pkg.join("package.json"), "{}").unwrap();
+        assert!(web_bundles(home.path()).is_empty());
+    }
+
+    #[test]
+    fn scan_results_never_overlap() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join("Library/Caches/Google/AndroidStudio");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("data"), vec![1; 51 * 1024 * 1024]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        scan_all(home.path(), &tx);
+        drop(tx);
+        let paths: Vec<_> = rx
+            .into_iter()
+            .filter_map(|m| match m {
+                ScanMsg::Done(c) if c.kind != Kind::Snapshots => Some(c.items),
+                _ => None,
+            })
+            .flatten()
+            .map(|i| i.path)
+            .collect();
+        assert!(paths.contains(&cache));
+        for (i, path) in paths.iter().enumerate() {
+            assert!(!paths
+                .iter()
+                .skip(i + 1)
+                .any(|other| path.starts_with(other) || other.starts_with(path)));
+        }
+    }
+
+    #[test]
+    fn discovery_errors_are_counted() {
+        DISCOVERY_ERRORS.with(|n| n.set(0));
+        assert!(observed::<()>(Err(std::io::ErrorKind::PermissionDenied.into())).is_none());
+        assert_eq!(DISCOVERY_ERRORS.with(std::cell::Cell::get), 1);
+    }
 
     #[test]
     fn finds_targets_only_next_to_cargo_toml() {

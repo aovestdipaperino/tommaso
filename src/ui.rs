@@ -35,7 +35,10 @@ pub fn draw(f: &mut Frame, app: &App, free: Option<u64>) {
             .get(app.item_cursor)
             .map(|(item, _)| item.path.to_string_lossy().into_owned())
     });
-    f.render_widget(path_panel(selected_path.as_deref()), outer[2]);
+    f.render_widget(
+        path_panel(selected_path.as_deref()).scroll((app.path_scroll, 0)),
+        outer[2],
+    );
     footer(f, app, outer[3]);
 
     match &app.mode {
@@ -114,7 +117,7 @@ fn header(f: &mut Frame, app: &App, free: Option<u64>, area: Rect) {
         spans.push(Span::raw(format!("free {}   ", units::bytes(free))));
     }
     spans.push(Span::raw(format!(
-        "found {}   ",
+        "found ~{}   ",
         units::bytes(app.total_found())
     )));
     spans.push(Span::styled(
@@ -122,7 +125,10 @@ fn header(f: &mut Frame, app: &App, free: Option<u64>, area: Rect) {
         Style::default().fg(Color::Green),
     ));
     if app.freed > 0 {
-        spans.push(Span::raw(format!("   freed {}", units::bytes(app.freed))));
+        spans.push(Span::raw(format!(
+            "   removed ~{}",
+            units::bytes(app.freed)
+        )));
     }
     if app.dry_run {
         spans.push(Span::styled(
@@ -169,7 +175,8 @@ fn categories(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     let list = List::new(rows).block(pane_block(" sweeps ", focused));
-    f.render_widget(list, area);
+    let mut state = ratatui::widgets::ListState::default().with_selected(Some(app.cat_cursor));
+    f.render_stateful_widget(list, area, &mut state);
 }
 
 fn items(f: &mut Frame, app: &App, area: Rect) {
@@ -271,7 +278,11 @@ fn items(f: &mut Frame, app: &App, area: Rect) {
 fn path_panel(path: Option<&str>) -> Paragraph<'_> {
     Paragraph::new(path.unwrap_or("No item selected"))
         .wrap(Wrap { trim: false })
-        .block(Block::default().borders(Borders::ALL).title(" full path "))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" full path — [/] scroll "),
+        )
 }
 
 fn footer(f: &mut Frame, app: &App, area: Rect) {
@@ -349,6 +360,45 @@ fn modal(f: &mut Frame, title: &str, lines: Vec<Line>) {
 mod tests {
     use super::*;
     use ratatui::{buffer::Buffer, widgets::Widget};
+
+    #[test]
+    fn selected_category_is_visible_in_small_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = App::new(home.path().to_path_buf(), true);
+        app.categories = Kind::ALL
+            .into_iter()
+            .map(|kind| crate::scan::Category {
+                kind,
+                items: Vec::new(),
+                errors: 0,
+            })
+            .collect();
+        app.cat_cursor = 15;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &app, None)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let left: String = (0..24)
+            .flat_map(|y| (0..38).map(move |x| (x, y)))
+            .map(|pos| buffer[pos].symbol())
+            .collect();
+        assert!(left.contains("Time Machine"));
+    }
+
+    #[test]
+    fn long_path_can_scroll_to_end() {
+        let path = format!("/{}END", "x".repeat(100));
+        let area = Rect::new(0, 0, 26, 4);
+        let mut buffer = Buffer::empty(area);
+        path_panel(Some(&path))
+            .scroll((3, 0))
+            .render(area, &mut buffer);
+        let text: String = (1..3)
+            .flat_map(|y| (1..25).map(move |x| (x, y)))
+            .map(|pos| buffer[pos].symbol())
+            .collect();
+        assert!(text.contains("END"));
+    }
 
     #[test]
     fn full_path_wraps_without_abbreviation() {

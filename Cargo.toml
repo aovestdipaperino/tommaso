@@ -11,6 +11,7 @@ license = "MIT"
 ratatui = "0.29"
 crossterm = "0.28"
 jwalk = "0.8"
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 dirs = "6"
