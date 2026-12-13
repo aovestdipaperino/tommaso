@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>tommaso, la scopa ficcanaso</title>
+  <defs>
+    <linearGradient id="wood" x1="0" x2="1">
+      <stop offset="0" stop-color="#b9763a"/>
+      <stop offset="1" stop-color="#8a5226"/>
+    </linearGradient>
+    <linearGradient id="straw" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2c75c"/>
+      <stop offset="1" stop-color="#d99a2b"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="104"/></clipPath>
+  </defs>
+
+  <!-- tile -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#faf3e3"/>
+  <g clip-path="url(#tile)">
+    <ellipse cx="256" cy="470" rx="300" ry="60" fill="#efe2c4"/>
+  </g>
+
+  <!-- folder being poked -->
+  <g transform="translate(300 300)">
+    <path d="M0 18 a14 14 0 0 1 14 -14 h52 l18 18 h70 a14 14 0 0 1 14 14 v110 a14 14 0 0 1 -14 14 h-140 a14 14 0 0 1 -14 -14z" fill="#2e3f52"/>
+  </g>
+
+  <!-- dust puffs escaping -->
+  <g fill="#9aa5b1">
+    <circle cx="440" cy="250" r="11"/>
+    <circle cx="462" cy="222" r="7"/>
+    <circle cx="415" cy="226" r="6"/>
+    <circle cx="446" cy="196" r="4"/>
+  </g>
+
+  <!-- broom, tilted -->
+  <g transform="rotate(-28 200 300)">
+    <!-- handle -->
+    <rect x="186" y="18" width="28" height="250" rx="14" fill="url(#wood)"/>
+    <circle cx="200" cy="34" r="6" fill="#6b3d1a"/>
+    <!-- bristles -->
+    <path d="M150 300 L250 300 L300 452 Q200 472 100 452 Z" fill="url(#straw)"/>
+    <g stroke="#b97f1e" stroke-width="5" stroke-linecap="round" fill="none">
+      <path d="M170 318 L140 448"/>
+      <path d="M190 318 L178 456"/>
+      <path d="M210 318 L222 456"/>
+      <path d="M230 318 L260 448"/>
+    </g>
+    <!-- binding band -->
+    <rect x="140" y="258" width="120" height="54" rx="16" fill="#9b2c2c"/>
+    <rect x="140" y="296" width="120" height="8" fill="#7d2020"/>
+    <!-- eyes, looking toward the folder -->
+    <circle cx="180" cy="280" r="13" fill="#fff"/>
+    <circle cx="222" cy="280" r="13" fill="#fff"/>
+    <circle cx="187" cy="285" r="6.5" fill="#1f2933"/>
+    <circle cx="229" cy="285" r="6.5" fill="#1f2933"/>
+  </g>
+
+  <!-- the nosy nose, poking into the folder -->
+  <path d="M232 302 Q300 316 352 352 Q362 360 352 364 Q296 352 228 322 Z" fill="#e89a7a" stroke="#c46f50" stroke-width="4" stroke-linejoin="round"/>
+  <!-- front of the folder, so the nose disappears inside it -->
+  <g transform="translate(300 300)">
+    <path d="M-8 60 a12 12 0 0 1 12 -12 h168 a12 12 0 0 1 11 16 l-26 86 a14 14 0 0 1 -13 10 h-138 a14 14 0 0 1 -14 -14z" fill="#45607c"/>
+  </g>
+</svg>
