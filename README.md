@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="tommaso logo: a broom with curious eyes poking its long nose into a folder" width="200">
+  <img src="assets/logo.svg" alt="tommaso logo: a broom with curious eyes peering at a folder" width="200">
 </p>
 
 <h1 align="center">tommaso</h1>

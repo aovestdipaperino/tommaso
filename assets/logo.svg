@@ -54,9 +54,7 @@
     <circle cx="229" cy="285" r="6.5" fill="#1f2933"/>
   </g>
 
-  <!-- the nosy nose, poking into the folder -->
-  <path d="M232 302 Q300 316 352 352 Q362 360 352 364 Q296 352 228 322 Z" fill="#e89a7a" stroke="#c46f50" stroke-width="4" stroke-linejoin="round"/>
-  <!-- front of the folder, so the nose disappears inside it -->
+  <!-- front of the folder -->
   <g transform="translate(300 300)">
     <path d="M-8 60 a12 12 0 0 1 12 -12 h168 a12 12 0 0 1 11 16 l-26 86 a14 14 0 0 1 -13 10 h-138 a14 14 0 0 1 -14 -14z" fill="#45607c"/>
   </g>
