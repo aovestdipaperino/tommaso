@@ -12,17 +12,20 @@ Derived from a survey of `~` on 2026-09-10 (disk 1.8 TB, 314 GB free):
 | Category | What it finds | Safety |
 |---|---|---|
 | Rust build output | `target/` dirs with a sibling `Cargo.toml` under `~/Code` (depth ≤ 5), incl. `.tokensave/target`. 22 dirs, ~856 GB | Safe (rebuildable) |
-| Node modules | `node_modules/` under `~/Code` (depth ≤ 5) | Safe |
+| Node modules | `node_modules/` under `~/Code` (depth ≤ 16, so agent run workspaces such as `runs/**/ws/.opencode/node_modules` are found) | Safe |
 | Web build output | `dist/`, `.next/`, `.nuxt/`, `.turbo/`, `.parcel-cache/`, `.angular/`, `.svelte-kit/`, `storybook-static/` next to a `package.json`; yarn/pnpm/bun/deno caches | Safe |
 | Java & JVM | `build/`, `.gradle/`, `out/` next to Gradle files, `target/` next to `pom.xml`; `~/.gradle/{caches,wrapper/dists,daemon}`, `~/.m2/repository`, ivy, sbt, coursier, JetBrains caches | Safe |
-| Python | `.venv/`, `venv/`, `.tox/`, `.nox/`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/` next to a Python project marker; uv, pip, poetry, pipx, pre-commit, conda caches (Safe); `~/.venvs`, pipx venvs, pyenv versions (Review) | Safe / Review |
+| Python | `.venv/`, `venv/` next to a Python project marker or containing `pyvenv.cfg`; `.tox/`, `.nox/`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/` next to a Python project marker; uv, pip, poetry, pipx, pre-commit, conda caches (Safe); `~/.venvs`, pipx venvs, pyenv versions (Review) | Safe / Review |
 | .NET | `bin/`, `obj/` next to a `.csproj`/`.fsproj`/`.sln`; NuGet and dotnet caches | Safe |
 | Go | `~/go/pkg/mod`, go-build cache, `~/go/bin` | Safe |
+| Lean | `.lake/` next to `lakefile.lean`/`lakefile.toml`/`lean-toolchain`, `~/.cache/mathlib` (Safe); `~/.elan/toolchains` (Review) | Safe / Review |
 | Xcode & simulators | DerivedData, device support, simulator caches, SwiftPM cache, `.build/` next to `Package.swift` (Safe); Archives, simulator devices, device logs (Review) | Safe / Review |
 | Android | `~/.android/{cache,build-cache}`, Android Studio caches (Safe); AVDs, SDK system images, platforms, NDKs (Review) | Safe / Review |
 | Package caches | Cargo registry/git, npm, puppeteer, huggingface, Homebrew, playwright, platformio, rustup downloads | Safe |
 | App caches | Each child of `~/Library/Caches` ≥ 50 MB (kache 48 GB, browsers, …) | Safe (apps rebuild) |
-| ML models | Children of `~/.plank`, `~/.mex`, `~/models`, `~/.plank/kvcache*` ≥ 100 MB | Review |
+| App support data | Claude desktop `vm_bundles`; Chrome `OptGuideOnDeviceModel`, `component_crx_cache`, `extensions_crx_cache` under `~/Library/Application Support` | Review |
+| Code indexes | `.tokensave/` dirs under `~/Code` (depth ≤ 5) holding a `*.db` and no `Cargo.toml` | Review |
+| ML models | Children of `~/.plank`, `~/.mex`, `~/models`, `~/.plank/kvcache*` ≥ 100 MB; `hf_cache/` under `~/Code`; `models/` under `~/Code` ≥ 500 MB | Review |
 | Containers & VMs | Docker Desktop, Whisky, Draw Things, Filmora containers; `~/Library/Group Containers/*` ≥ 1 GB (WhatsApp) | Review |
 | Downloads | Installers (`.dmg`, `.pkg`, `.zip`, `.iso`) any age; anything else untouched > 90 days | Review |
 | Backup clutter | `~/*.bak*`, `~/*.backup`, `~/*.old`, `~/*.orig`, `~/.DS_Store` | Safe |

@@ -111,6 +111,6 @@ mod tests {
 
     #[test]
     fn ignores_garbage() {
-        assert!(parse("nothing here\n").is_empty());
+        assert_eq!(parse("nothing here\n"), Vec::<String>::new());
     }
 }

@@ -99,10 +99,13 @@ pub enum Kind {
     Python,
     DotNet,
     Go,
+    Lean,
     Apple,
     Android,
     PackageCaches,
     AppCaches,
+    AppSupport,
+    CodeIndexes,
     Models,
     Containers,
     Downloads,
@@ -112,7 +115,7 @@ pub enum Kind {
 
 impl Kind {
     /// All sweeps, in display order.
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 19] = [
         Kind::RustTargets,
         Kind::NodeModules,
         Kind::WebBundles,
@@ -120,10 +123,13 @@ impl Kind {
         Kind::Python,
         Kind::DotNet,
         Kind::Go,
+        Kind::Lean,
         Kind::Apple,
         Kind::Android,
         Kind::PackageCaches,
         Kind::AppCaches,
+        Kind::AppSupport,
+        Kind::CodeIndexes,
         Kind::Models,
         Kind::Containers,
         Kind::Downloads,
@@ -142,10 +148,13 @@ impl Kind {
             Self::Python => "Python",
             Self::DotNet => ".NET",
             Self::Go => "Go",
+            Self::Lean => "Lean",
             Self::Apple => "Xcode & simulators",
             Self::Android => "Android",
             Self::PackageCaches => "Package caches",
             Self::AppCaches => "App caches",
+            Self::AppSupport => "App support data",
+            Self::CodeIndexes => "Code indexes",
             Self::Models => "ML models",
             Self::Containers => "Containers & VMs",
             Self::Downloads => "Downloads",
@@ -173,13 +182,20 @@ impl Kind {
             }
             Self::DotNet => "bin/ and obj/ next to a .csproj/.sln, plus the NuGet package cache.",
             Self::Go => "Go module cache and build cache. go build re-downloads what it needs.",
+            Self::Lean => ".lake/ next to a lakefile, the mathlib cache and elan toolchains.",
             Self::Apple => "DerivedData, Archives, device support and simulator caches.",
             Self::Android => "Gradle/AVD/SDK caches under ~/.android and Android Studio.",
             Self::PackageCaches => {
                 "Cargo, npm, Homebrew and browser-automation caches. Re-fetched on demand."
             }
             Self::AppCaches => "~/Library/Caches entries over 50 MiB. Apps rebuild them.",
-            Self::Models => "Local model weights and KV caches. Re-download takes time.",
+            Self::AppSupport => {
+                "Re-downloadable blobs in ~/Library/Application Support. Quit the app first."
+            }
+            Self::CodeIndexes => ".tokensave graph databases. Rebuilt by tokensave sync.",
+            Self::Models => {
+                "Local model weights, KV caches and project HF caches. Re-download takes time."
+            }
             Self::Containers => {
                 "Docker, Whisky and other app containers. Consider `docker system prune` first."
             }
@@ -278,10 +294,13 @@ pub fn scan_all(home: &Path, tx: &Sender<ScanMsg>) {
             Kind::Python => python(home),
             Kind::DotNet => dotnet(home),
             Kind::Go => go(home),
+            Kind::Lean => lean(home),
             Kind::Apple => apple(home),
             Kind::Android => android(home),
             Kind::PackageCaches => package_caches(home),
             Kind::AppCaches => app_caches(home),
+            Kind::AppSupport => app_support(home),
+            Kind::CodeIndexes => code_indexes(home),
             Kind::Models => models(home),
             Kind::Containers => containers(home),
             Kind::Downloads => downloads(home),
@@ -398,11 +417,20 @@ fn rust_targets(home: &Path) -> Vec<Item> {
     .collect()
 }
 
+/// Agent run workspaces nest `node_modules` a dozen levels below `~/Code`;
+/// matches are not descended into, so the deeper walk stays cheap.
+const NODE_MODULES_DEPTH: usize = 16;
+
 fn node_modules(home: &Path) -> Vec<Item> {
-    find_dirs_named(&home.join("Code"), "node_modules", 5, |_| true)
-        .into_iter()
-        .map(|p| Item::new(p, Safety::Safe, "npm install restores it"))
-        .collect()
+    find_dirs_named(
+        &home.join("Code"),
+        "node_modules",
+        NODE_MODULES_DEPTH,
+        |_| true,
+    )
+    .into_iter()
+    .map(|p| Item::new(p, Safety::Safe, "npm install restores it"))
+    .collect()
 }
 
 /// Build-output directories that sit next to a project marker file.
@@ -514,22 +542,34 @@ fn python(home: &Path) -> Vec<Item> {
         "Pipfile",
         "setup.cfg",
     ];
-    let mut items = project_outputs(
-        &home.join("Code"),
+    let code = home.join("Code");
+    let mut items = Vec::new();
+    // A pyvenv.cfg proves a virtualenv even when the project has no marker.
+    for (name, note) in [
+        (
+            ".venv",
+            "virtualenv; recreate with uv venv or python -m venv",
+        ),
+        ("venv", "virtualenv"),
+    ] {
+        for p in find_dirs_named(&code, name, 5, |p| {
+            p.join("pyvenv.cfg").exists()
+                || p.parent()
+                    .is_some_and(|parent| PY.iter().any(|m| parent.join(m).exists()))
+        }) {
+            items.push(Item::new(p, Safety::Safe, note));
+        }
+    }
+    items.extend(project_outputs(
+        &code,
         &[
-            (
-                ".venv",
-                PY,
-                "virtualenv; recreate with uv venv or python -m venv",
-            ),
-            ("venv", PY, "virtualenv"),
             (".tox", PY, "tox environments"),
             (".mypy_cache", PY, "mypy cache"),
             (".pytest_cache", PY, "pytest cache"),
             (".ruff_cache", PY, "ruff cache"),
             (".nox", PY, "nox environments"),
         ],
-    );
+    ));
     items.extend(fixed_paths(
         home,
         Safety::Safe,
@@ -614,6 +654,31 @@ fn go(home: &Path) -> Vec<Item> {
         home,
         Safety::Review,
         &[("go/bin", "installed Go tools; reinstall individually")],
+    ));
+    items
+}
+
+fn lean(home: &Path) -> Vec<Item> {
+    let mut items = project_outputs(
+        &home.join("Code"),
+        &[(
+            ".lake",
+            &["lakefile.lean", "lakefile.toml", "lean-toolchain"],
+            "lake build output and packages; lake build restores it",
+        )],
+    );
+    items.extend(fixed_paths(
+        home,
+        Safety::Safe,
+        &[(".cache/mathlib", "mathlib oleans; lake exe cache get")],
+    ));
+    items.extend(fixed_paths(
+        home,
+        Safety::Review,
+        &[(
+            ".elan/toolchains",
+            "installed Lean toolchains; elan reinstalls on demand",
+        )],
     ));
     items
 }
@@ -758,6 +823,72 @@ fn app_caches(home: &Path) -> Vec<Item> {
     items
 }
 
+fn app_support(home: &Path) -> Vec<Item> {
+    fixed_paths(
+        home,
+        Safety::Review,
+        &[
+            (
+                "Library/Application Support/Claude/vm_bundles",
+                "Claude desktop VM image; re-downloaded on next use",
+            ),
+            (
+                "Library/Application Support/Google/Chrome/OptGuideOnDeviceModel",
+                "Chrome on-device AI model; re-downloaded",
+            ),
+            (
+                "Library/Application Support/Google/Chrome/component_crx_cache",
+                "Chrome component download cache",
+            ),
+            (
+                "Library/Application Support/Google/Chrome/extensions_crx_cache",
+                "Chrome extension download cache",
+            ),
+        ],
+    )
+}
+
+/// `.tokensave` index dirs under `~/Code`. A `.tokensave` holding a
+/// `Cargo.toml` is a source checkout, not an index, and is skipped.
+fn code_indexes(home: &Path) -> Vec<Item> {
+    find_dirs_named(&home.join("Code"), ".tokensave", 5, |p| {
+        !p.join("Cargo.toml").exists()
+            && fs::read_dir(p).is_ok_and(|rd| {
+                rd.flatten().any(|e| {
+                    Path::new(&e.file_name())
+                        .extension()
+                        .is_some_and(|x| x == "db")
+                })
+            })
+    })
+    .into_iter()
+    .map(|p| {
+        Item::new(
+            p,
+            Safety::Review,
+            "tokensave graph; rebuild with tokensave init and sync",
+        )
+    })
+    .collect()
+}
+
+/// Model weights and Hugging Face caches kept inside projects. `models` is a
+/// common source dir name, so only large ones count.
+fn project_models(home: &Path) -> Vec<Item> {
+    let code = home.join("Code");
+    let mut items: Vec<Item> = find_dirs_named(&code, "hf_cache", 5, |_| true)
+        .into_iter()
+        .map(|p| Item::new(p, Safety::Review, "project Hugging Face cache"))
+        .collect();
+    items.extend(
+        find_dirs_named(&code, "models", 5, |_| true)
+            .into_iter()
+            .map(|p| Item::new(p, Safety::Review, "project model weights"))
+            .filter(|i| i.size() >= 500 * MIB),
+    );
+    items
+}
+
 fn models(home: &Path) -> Vec<Item> {
     let mut items = Vec::new();
     items.extend(big_children(
@@ -776,6 +907,7 @@ fn models(home: &Path) -> Vec<Item> {
     if m.is_dir() {
         items.push(Item::new(m, Safety::Review, "local models"));
     }
+    items.extend(project_models(home));
     items
 }
 
@@ -980,6 +1112,79 @@ mod tests {
         assert_eq!(paths(jvm(home.path())), vec![code.join("j/build")]);
         assert_eq!(paths(python(home.path())), vec![code.join("py/.venv")]);
         assert_eq!(paths(dotnet(home.path())), vec![code.join("cs/bin")]);
+    }
+
+    #[test]
+    fn finds_deeply_nested_node_modules() {
+        let home = tempfile::tempdir().unwrap();
+        let deep = home
+            .path()
+            .join("Code/h/runs/r/h2/rollouts/s/C-1/c1/ws/.opencode/node_modules");
+        fs::create_dir_all(&deep).unwrap();
+        let found: Vec<_> = node_modules(home.path())
+            .into_iter()
+            .map(|i| i.path)
+            .collect();
+        assert_eq!(found, vec![deep]);
+    }
+
+    #[test]
+    fn venv_without_marker_needs_pyvenv_cfg() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        fs::create_dir_all(code.join("a/.venv")).unwrap();
+        fs::write(code.join("a/.venv/pyvenv.cfg"), "").unwrap();
+        fs::create_dir_all(code.join("b/.venv")).unwrap();
+        let found: Vec<_> = python(home.path()).into_iter().map(|i| i.path).collect();
+        assert_eq!(found, vec![code.join("a/.venv")]);
+    }
+
+    #[test]
+    fn code_indexes_skip_source_checkouts() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        fs::create_dir_all(code.join(".tokensave")).unwrap();
+        fs::write(code.join(".tokensave/tokensave.db"), "").unwrap();
+        fs::create_dir_all(code.join("p/.tokensave")).unwrap();
+        fs::write(code.join("p/.tokensave/Cargo.toml"), "").unwrap();
+        fs::write(code.join("p/.tokensave/x.db"), "").unwrap();
+        fs::create_dir_all(code.join("q/.tokensave")).unwrap(); // no database
+        let found: Vec<_> = code_indexes(home.path())
+            .into_iter()
+            .map(|i| i.path)
+            .collect();
+        assert_eq!(found, vec![code.join(".tokensave")]);
+    }
+
+    #[test]
+    fn lean_outputs_and_toolchains() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        fs::create_dir_all(code.join("l/.lake")).unwrap();
+        fs::write(code.join("l/lean-toolchain"), "").unwrap();
+        fs::create_dir_all(code.join("plain/.lake")).unwrap();
+        fs::create_dir_all(home.path().join(".elan/toolchains")).unwrap();
+        let items = lean(home.path());
+        let paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![code.join("l/.lake"), home.path().join(".elan/toolchains")]
+        );
+        assert_eq!(items[1].safety, Safety::Review);
+    }
+
+    #[test]
+    fn project_models_ignore_small_source_dirs() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        fs::create_dir_all(code.join("app/src/models")).unwrap();
+        fs::write(code.join("app/src/models/user.rs"), "").unwrap();
+        fs::create_dir_all(code.join("ml/hf_cache")).unwrap();
+        let found: Vec<_> = project_models(home.path())
+            .into_iter()
+            .map(|i| i.path)
+            .collect();
+        assert_eq!(found, vec![code.join("ml/hf_cache")]);
     }
 
     #[test]

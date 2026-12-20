@@ -373,7 +373,7 @@ mod tests {
                 errors: 0,
             })
             .collect();
-        app.cat_cursor = 15;
+        app.cat_cursor = Kind::ALL.len() - 1;
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| draw(frame, &app, None)).unwrap();
