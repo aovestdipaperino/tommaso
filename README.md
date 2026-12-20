@@ -61,23 +61,26 @@ Every item carries a safety level. **Safe** items are build output or caches tha
 | Category | What it finds | Safety |
 | --- | --- | --- |
 | Rust build output | `target/` next to a `Cargo.toml` under `~/Code` | Safe |
-| Node modules | `node_modules/` under `~/Code` | Safe |
+| Node modules | `node_modules/` under `~/Code`, including deeply nested agent run workspaces | Safe |
 | Web build output | `dist/`, `.next/`, `.nuxt/`, `.turbo/`, `.svelte-kit/` and friends next to a `package.json`; yarn, pnpm, bun, deno caches | Safe |
 | Java & JVM | Gradle and Maven build dirs, `~/.gradle`, `~/.m2`, ivy, sbt, coursier, JetBrains caches | Safe |
-| Python | Virtualenvs and tool caches next to a project; uv, pip, poetry, pipx caches; pyenv versions | Safe / Review |
+| Python | Virtualenvs (next to a project, or holding a `pyvenv.cfg`) and tool caches; uv, pip, poetry, pipx caches; pyenv versions | Safe / Review |
 | .NET | `bin/`, `obj/` next to a project file; NuGet and dotnet caches | Safe |
 | Go | Module cache, build cache, `~/go/bin` | Safe |
+| Lean | `.lake/` next to a lakefile, the mathlib cache; elan toolchains | Safe / Review |
 | Xcode & simulators | DerivedData, device support, simulator and SwiftPM caches; Archives and simulator devices | Safe / Review |
 | Android | Android caches; AVDs, system images, NDKs | Safe / Review |
 | Package caches | Cargo, npm, Homebrew, Hugging Face, Playwright, Puppeteer and more | Safe |
 | App caches | Children of `~/Library/Caches` over 50 MiB not already counted above | Safe |
-| ML models | Local model weights and KV caches over 100 MiB | Review |
+| App support data | Claude desktop VM image, Chrome on-device model and download caches | Review |
+| Code indexes | `.tokensave/` graph databases under `~/Code` | Review |
+| ML models | Local model weights and KV caches over 100 MiB; `hf_cache/` and large `models/` dirs inside projects | Review |
 | Containers & VMs | Docker and other app containers, large group containers | Review |
 | Downloads | Installers of any age, anything untouched for 90 days | Review |
 | Backup clutter | `*.bak`, `*.old`, `*.orig`, `.DS_Store` in the home root | Safe |
 | Time Machine snapshots | `tmutil listlocalsnapshots /` | Sudo |
 
-The sweeps are tuned to one machine's layout (projects under `~/Code`, searched to a depth of five). Adapting them to yours is a matter of editing the tables in `src/scan/mod.rs`; see `AGENTS.md` for the places a new sweep has to touch.
+The sweeps are tuned to one machine's layout (projects under `~/Code`, searched to a depth of five, sixteen for `node_modules`). Adapting them to yours is a matter of editing the tables in `src/scan/mod.rs`; see `AGENTS.md` for the places a new sweep has to touch.
 
 ## How it stays safe
 
